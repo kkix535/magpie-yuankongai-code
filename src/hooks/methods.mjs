@@ -62,14 +62,19 @@ export function methodsHook() {
         const info = await fetchAccountInfo(login.accessToken, { signal })
         const data = info.ok ? info.data : {}
         const userId = String(data.id ?? "")
+        // magpie 的 api 账号只保存 key 和 metadata（顶层字段会被丢弃）。
+        // 所以账号、密码、token 全部放进 metadata，供 loader 自动重登使用。
         return {
           type: "success",
-          key: password,               // magpie 当作 API key 保存；真正用的是下面的字段
-          access: login.accessToken,
-          account,
-          password,                    // 明文保存，用于 token 失效时自动重登
-          accountId: String(data.email || data.name || account),
-          metadata: { userId, email: String(data.email ?? ""), source: "password", account },
+          key: login.accessToken,
+          metadata: {
+            account,
+            password,
+            access: login.accessToken,
+            userId,
+            email: String(data.email ?? ""),
+            source: "password",
+          },
         }
       },
     },

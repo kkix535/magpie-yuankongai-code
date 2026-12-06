@@ -3,6 +3,12 @@ import { fetchUserInfo } from "../account.mjs"
 import { importLocalCredentials, LOCAL_IMPORT_HINT } from "../local-import.mjs"
 import { LOGIN_URL, PROVIDER_NAME } from "../context.mjs"
 import { extractAccessToken, MANUAL_PROMPTS } from "../manual-token.mjs"
+import { loginWithPassword, fetchAccountInfo } from "../password-login.mjs"
+
+export const PASSWORD_PROMPTS = [
+  { type: "text", key: "account", message: "ChatExcel 账号（手机号或邮箱）", placeholder: "name@nuanjun.cn" },
+  { type: "password", key: "password", message: "密码", placeholder: "••••••••" },
+]
 
 function successResult(token, account, source, userInfoText) {
   let userId = account?.id ?? ""
@@ -43,6 +49,30 @@ async function verifyToken(token, { signal, userInfoText } = {}) {
 
 export function methodsHook() {
   return [
+    {
+      type: "api",
+      label: "账号密码登录（永不过期 · 推荐）",
+      prompts: PASSWORD_PROMPTS,
+      authorize: async (inputs, { signal } = {}) => {
+        const account = String(inputs?.account ?? "").trim()
+        const password = String(inputs?.password ?? "")
+        if (!account || !password) return { type: "failed", error: "请填账号和密码。" }
+        const login = await loginWithPassword(account, password, { signal })
+        if (!login.ok) return { type: "failed", error: login.error }
+        const info = await fetchAccountInfo(login.accessToken, { signal })
+        const data = info.ok ? info.data : {}
+        const userId = String(data.id ?? "")
+        return {
+          type: "success",
+          key: password,               // magpie 当作 API key 保存；真正用的是下面的字段
+          access: login.accessToken,
+          account,
+          password,                    // 明文保存，用于 token 失效时自动重登
+          accountId: String(data.email || data.name || account),
+          metadata: { userId, email: String(data.email ?? ""), source: "password", account },
+        }
+      },
+    },
     {
       type: "api",
       label: "粘贴网址登录（推荐）",

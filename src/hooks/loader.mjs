@@ -1,6 +1,7 @@
 import { readCredential } from "../account.mjs"
 import { MODEL_BASE, PROVIDER, PROVIDER_NAME } from "../context.mjs"
 import { noteCandidateQuota, noteCandidateSuccess, orderedCandidates } from "../credential-pool.mjs"
+import { loginWithPassword } from "../password-login.mjs"
 
 function errorResponse(status, code, message) {
   return new Response(JSON.stringify({ error: { type: "upstream_error", code, message } }), {
@@ -52,7 +53,13 @@ export function loaderHook() {
   return async (getAuth) => {
     const auth = await getAuth()
     const current = readCredential(auth)
-    if (!current.accessToken) return {}
+    const isPasswordAccount = Boolean(auth?.password && auth?.account)
+    if (!current.accessToken && !isPasswordAccount) return {}
+
+    // 密码账号：缓存最新的 token，每次请求前刷新（同账号只保留最新 token）
+    let passwordToken = current.accessToken
+    let passwordUserId = String(auth?.metadata?.userId ?? "")
+    let lastLoginAt = 0
 
     return {
       baseURL: MODEL_BASE,
@@ -60,6 +67,19 @@ export function loaderHook() {
       fetch: async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
         if (!/\/chat\/completions\b/.test(url)) return fetch(input, init)
+
+        // 密码账号每次调用前用密码现登，保证 token 永远是最新有效的
+        if (isPasswordAccount) {
+          const now = Date.now()
+          if (!passwordToken || now - lastLoginAt > 60_000) {
+            const login = await loginWithPassword(auth.account, auth.password, { signal: init?.signal })
+            if (login.ok) {
+              passwordToken = login.accessToken
+              lastLoginAt = now
+            }
+          }
+          if (!passwordToken) return errorResponse(401, "sign_in_failed", "密码登录失败，token 获取不到")
+        }
 
         let wantsStream = false
         let body = init?.body
@@ -73,7 +93,9 @@ export function loaderHook() {
           } catch {}
         }
 
-        const candidates = orderedCandidates(PROVIDER, current)
+        const candidates = isPasswordAccount
+          ? [{ accessToken: passwordToken, userId: passwordUserId }]
+          : orderedCandidates(PROVIDER, current)
         let lastQuotaText = ""
         for (const candidate of candidates) {
           const headers = new Headers(init?.headers)
@@ -97,7 +119,32 @@ export function loaderHook() {
               noteCandidateQuota(candidate.accessToken)
               continue
             }
-            if (upstream.status === 401 || upstream.status === 403) continue
+            if (upstream.status === 401 || upstream.status === 403) {
+              // 密码账号 token 失效：强制重新登录后再试一次
+              if (isPasswordAccount) {
+                const relogin = await loginWithPassword(auth.account, auth.password, { signal: init?.signal })
+                if (relogin.ok) {
+                  passwordToken = relogin.accessToken
+                  lastLoginAt = Date.now()
+                  const retryHeaders = new Headers(init?.headers)
+                  retryHeaders.set("authorization", `Bearer ${passwordToken}`)
+                  if (passwordUserId) retryHeaders.set("x-uid", passwordUserId)
+                  retryHeaders.set("content-type", "application/json")
+                  retryHeaders.delete("host")
+                  retryHeaders.delete("content-length")
+                  const retry = await fetch(`${MODEL_BASE}/chat/completions`, {
+                    method: "POST", headers: retryHeaders, body, signal: init?.signal,
+                  })
+                  if (retry.ok) {
+                    const rt = await retry.text()
+                    if (wantsStream) return new Response(rt, { status: 200, headers: retry.headers })
+                    const rm = parseSseMessage(rt)
+                    return new Response(JSON.stringify(rm), { status: 200, headers: { "content-type": "application/json" } })
+                  }
+                }
+              }
+              continue
+            }
             return errorResponse(upstream.status, "upstream_error", text.slice(0, 400) || `上游 HTTP ${upstream.status}`)
           }
 

@@ -1,12 +1,13 @@
-import { fetchUserInfo, readCredential } from "../account.mjs"
+import { fetchUserInfo } from "../account.mjs"
 import { PROVIDER_NAME } from "../context.mjs"
+import { resolveAccessToken } from "../password-login.mjs"
 
 export function usageHook() {
   return async (getAuth) => {
     const auth = await getAuth()
-    const credential = readCredential(auth)
-    if (!credential.accessToken) return { error: `未登录 ${PROVIDER_NAME}` }
-    const result = await fetchUserInfo(credential)
+    const resolved = await resolveAccessToken(auth)
+    if (!resolved.token) return { error: resolved.error ? `登录失败：${resolved.error}` : `未登录 ${PROVIDER_NAME}` }
+    const result = await fetchUserInfo({ accessToken: resolved.token, userId: resolved.userId })
     if (!result.ok) return { error: result.error }
     const data = result.data
     const remaining = Number(data.remaining_points ?? 0)

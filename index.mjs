@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs"
-import { loginWithPassword } from "./src/password-login.mjs"
+import { loginWithPassword, passwordCredential } from "./src/password-login.mjs"
 import { configHook } from "./src/hooks/config.mjs"
 import { checkinHook } from "./src/hooks/checkin.mjs"
 import { methodsHook } from "./src/hooks/methods.mjs"
@@ -36,13 +36,19 @@ export const ChatExcelAuthPlugin = async () => ({
     checkin: checkinHook(),
     // token 过期/失效时，用保存的账号密码自动重新登录（密码不会过期）
     async refresh(auth) {
-      if (!auth?.password || !auth?.account) return
-      const login = await loginWithPassword(auth.account, auth.password)
+      const { account, password } = passwordCredential(auth)
+      if (!password || !account) return
+      const login = await loginWithPassword(account, password)
       if (!login.ok) {
         if (/密码|password/i.test(login.error)) throw Object.assign(new Error(login.error), { signIn: "expired" })
         throw new Error(login.error)
       }
-      return { access: login.accessToken }
+      // refresh 的返回值会合并进 auth；metadata 一起带回去，保证 loader 仍读得到密码
+      return {
+        key: login.accessToken,
+        access: login.accessToken,
+        metadata: { ...(auth?.metadata ?? {}), access: login.accessToken },
+      }
     },
   },
   provider: { id: PROVIDER, models: modelsHook() },

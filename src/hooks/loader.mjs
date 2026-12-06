@@ -1,7 +1,7 @@
 import { readCredential } from "../account.mjs"
 import { MODEL_BASE, PROVIDER, PROVIDER_NAME } from "../context.mjs"
 import { noteCandidateQuota, noteCandidateSuccess, orderedCandidates } from "../credential-pool.mjs"
-import { loginWithPassword } from "../password-login.mjs"
+import { loginWithPassword, passwordCredential } from "../password-login.mjs"
 
 function errorResponse(status, code, message) {
   return new Response(JSON.stringify({ error: { type: "upstream_error", code, message } }), {
@@ -52,13 +52,15 @@ function quotaFailure(status, text) {
 export function loaderHook() {
   return async (getAuth) => {
     const auth = await getAuth()
+    // magpie 的 api 账号只保存 key + metadata，密码账号字段都在 metadata 里
+    const pc = passwordCredential(auth)
+    const isPasswordAccount = Boolean(pc.password && pc.account)
     const current = readCredential(auth)
-    const isPasswordAccount = Boolean(auth?.password && auth?.account)
-    if (!current.accessToken && !isPasswordAccount) return {}
+    if (!pc.account && !current.accessToken) return {}
 
     // 密码账号：缓存最新的 token，每次请求前刷新（同账号只保留最新 token）
-    let passwordToken = current.accessToken
-    let passwordUserId = String(auth?.metadata?.userId ?? "")
+    let passwordToken = String(auth?.metadata?.access ?? current.accessToken ?? "")
+    let passwordUserId = pc.userId
     let lastLoginAt = 0
 
     return {
@@ -72,7 +74,7 @@ export function loaderHook() {
         if (isPasswordAccount) {
           const now = Date.now()
           if (!passwordToken || now - lastLoginAt > 60_000) {
-            const login = await loginWithPassword(auth.account, auth.password, { signal: init?.signal })
+            const login = await loginWithPassword(pc.account, pc.password, { signal: init?.signal })
             if (login.ok) {
               passwordToken = login.accessToken
               lastLoginAt = now
@@ -122,7 +124,7 @@ export function loaderHook() {
             if (upstream.status === 401 || upstream.status === 403) {
               // 密码账号 token 失效：强制重新登录后再试一次
               if (isPasswordAccount) {
-                const relogin = await loginWithPassword(auth.account, auth.password, { signal: init?.signal })
+                const relogin = await loginWithPassword(pc.account, pc.password, { signal: init?.signal })
                 if (relogin.ok) {
                   passwordToken = relogin.accessToken
                   lastLoginAt = Date.now()

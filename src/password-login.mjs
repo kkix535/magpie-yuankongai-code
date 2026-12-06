@@ -74,6 +74,19 @@ const WEB_BASE = "https://www.chatexcel.com"
 const LOGIN_PATH = "/api/v1/user/login"
 const USERINFO_PATH = "/api/v1/user/getUserInfo"
 
+// 给 usage/checkin 用：密码账号自动重登拿有效 token，普通账号用保存的 token
+export async function resolveAccessToken(auth, { signal } = {}) {
+  const saved = String(auth?.access ?? auth?.key ?? "")
+  const userId = String(auth?.metadata?.userId ?? "")
+  if (auth?.password && auth?.account) {
+    const login = await loginWithPassword(auth.account, auth.password, { signal })
+    if (login.ok) return { token: login.accessToken, userId }
+    if (saved) return { token: saved, userId, error: login.error }
+    return { token: "", userId, error: login.error }
+  }
+  return { token: saved, userId }
+}
+
 // 走一次密码登录，返回 { ok, accessToken, data } 或 { ok:false, error, retryable }
 export async function loginWithPassword(accountNumber, password, { signal } = {}) {
   let encryptedPassword
